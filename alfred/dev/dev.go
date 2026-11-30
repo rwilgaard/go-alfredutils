@@ -58,7 +58,9 @@ type Options struct {
 	// Force overwrites an installed info.plist that changed since the last
 	// Install.
 	Force bool
-	// NoReload skips asking Alfred to reload the workflow.
+	// NoReload skips asking Alfred to reload the workflow. Install never
+	// asks for a workflow it just created: Alfred doesn't know it yet, and
+	// loads the new folder on its own.
 	NoReload bool
 }
 
@@ -75,7 +77,8 @@ type Result struct {
 	// kept.
 	KeptVars []string
 	// ReloadErr is why Alfred could not reload the workflow, if it was asked
-	// to. The workflow is installed either way.
+	// to. The workflow is installed either way. It is nil when Created, since
+	// Install doesn't ask Alfred to reload a new workflow.
 	ReloadErr error
 }
 
@@ -136,6 +139,9 @@ func Find(prefsDir, bundleID string) (string, error) {
 	}
 }
 
+// reload is Reload, replaced in tests.
+var reload = Reload
+
 // Reload asks Alfred to reload the workflow with bundleID.
 func Reload(bundleID string) error {
 	out, err := exec.Command("/usr/bin/osascript",
@@ -150,7 +156,7 @@ func Reload(bundleID string) error {
 }
 
 // Install makes the installed copy of the workflow in src match src,
-// installing it if Alfred doesn't have it, and reloads it. src is a workflow
+// installing it if Alfred doesn't have it, and reloads an existing install. src is a workflow
 // folder holding info.plist and the built binary.
 func Install(src string, opts Options) (*Result, error) {
 	src, err := filepath.Abs(src)
@@ -229,8 +235,8 @@ func Install(src string, opts Options) (*Result, error) {
 		return nil, err
 	}
 
-	if !opts.NoReload {
-		res.ReloadErr = Reload(res.BundleID)
+	if !opts.NoReload && !res.Created {
+		res.ReloadErr = reload(res.BundleID)
 	}
 	return res, nil
 }

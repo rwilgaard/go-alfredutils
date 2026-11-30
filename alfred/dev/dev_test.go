@@ -116,6 +116,36 @@ func TestInstallNew(t *testing.T) {
 	}
 }
 
+// TestInstallReload checks that Install asks Alfred to reload an existing
+// workflow but not one it just created, which Alfred doesn't know yet.
+func TestInstallReload(t *testing.T) {
+	var calls []string
+	orig := reload
+	reload = func(id string) error {
+		calls = append(calls, id)
+		return errors.New("not found")
+	}
+	t.Cleanup(func() { reload = orig })
+
+	e := setup(t)
+	e.opts.NoReload = false
+	res, err := Install(e.src, e.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Created || res.ReloadErr != nil || len(calls) != 0 {
+		t.Fatalf("new install: result = %+v, reload calls = %v; want no reload", res, calls)
+	}
+
+	res, err = Install(e.src, e.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Created || res.ReloadErr == nil || !reflect.DeepEqual(calls, []string{bundle}) {
+		t.Errorf("update: result = %+v, reload calls = %v; want one reload of %s", res, calls, bundle)
+	}
+}
+
 func TestInstallUpdate(t *testing.T) {
 	e := setup(t)
 	dir := e.installed(t, "user.workflow.OLD", infoPlist(bundle, map[string]string{"TOKEN": "secret", "LIMIT": "5"}, "TOKEN"))

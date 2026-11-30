@@ -110,6 +110,9 @@ func install(dir string, opts dev.Options, stdout, stderr io.Writer) error {
 	if len(res.KeptVars) > 0 {
 		say(stdout, "Kept installed values of %s\n", strings.Join(res.KeptVars, ", "))
 	}
+	if res.Created && !opts.NoReload {
+		say(stdout, "Alfred loads the new workflow on its own\n")
+	}
 	if res.ReloadErr != nil {
 		say(stderr, "warning: %v\nreload the workflow in Alfred Preferences\n", res.ReloadErr)
 	}
