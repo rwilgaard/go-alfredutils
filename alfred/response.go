@@ -131,7 +131,7 @@ type Item struct {
 	valid        bool
 	autocomplete string
 	match        *string
-	matchFields  []matchField
+	matchFields  []MatchField
 	exact        []string
 	pinned       bool
 	typ          string
@@ -170,7 +170,7 @@ func (it *Item) Match(s string) *Item { it.match = &s; return it }
 // The title (or Match text) stays the primary field unless a MatchPrimary
 // field is added.
 func (it *Item) MatchOn(w MatchWeight, text string) *Item {
-	it.matchFields = append(it.matchFields, matchField{text, w})
+	it.matchFields = append(it.matchFields, MatchField{text, w})
 	return it
 }
 

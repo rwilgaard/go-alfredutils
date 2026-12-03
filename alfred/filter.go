@@ -9,7 +9,8 @@ import (
 	"go.deanishe.net/fuzzy"
 )
 
-// MatchWeight is how much a match on one of an item's fields counts in Filter.
+// MatchWeight is how much a match on one of an item's fields counts in
+// Filter and Rank.
 type MatchWeight int
 
 const (
@@ -46,9 +47,24 @@ const exactBonus = 800
 // prefix match (a 300 gap).
 const usageWeight = 50
 
-type matchField struct {
-	text   string
-	weight MatchWeight
+// MatchField is one field Filter and Rank match a query against.
+type MatchField struct {
+	Text   string
+	Weight MatchWeight
+}
+
+// Match is what Rank matches a value on: the same parts an Item has for
+// Filter.
+type Match struct {
+	// ID identifies the value for usage ranking, like an item's UID. Empty
+	// means no usage boost.
+	ID string
+	// Fields are matched against the query words. A multi-word query also
+	// earns a bonus when the whole phrase matches a MatchPrimary field.
+	Fields []MatchField
+	// Exact values match only when a query word equals one, ignoring case,
+	// like MatchExact.
+	Exact []string
 }
 
 // filterConfig is what Filter needs beyond the items. FatalError keeps it
@@ -59,8 +75,8 @@ type filterConfig struct {
 	usage     *Usage
 }
 
-// FuzzyMatch turns fuzzy matching in Filter on or off. It is on by default;
-// off, only exact, prefix and substring matches count.
+// FuzzyMatch turns fuzzy matching in Filter and Rank on or off. It is on by
+// default; off, only exact, prefix and substring matches count.
 func (r *Response) FuzzyMatch(on bool) *Response {
 	r.filter.noFuzzy = !on
 	return r
@@ -75,45 +91,78 @@ func (r *Response) FuzzyMatch(on bool) *Response {
 // An empty query keeps every item, ordered by usage with WithUsage and left
 // as it is without. Pinned items are never filtered or reordered.
 func (r *Response) Filter(query string) {
+	pinned, rest := partitionPinned(r.items)
+	matches := make([]Match, len(rest))
+	for i, it := range rest {
+		matches[i] = Match{ID: it.uid, Fields: it.fields(), Exact: it.exact}
+	}
+	items := pinned
+	for _, i := range r.filter.rank(matches, query) {
+		items = append(items, rest[i])
+	}
+	r.items = items
+}
+
+// Rank returns the items that match query, best first, ranked the way
+// Filter ranks a Script Filter's items, including usage with WithUsage and
+// FuzzyMatch. match describes each item. Use it for lists the workflow
+// filters itself, such as an Alfred UI dataview, whose own filter keeps rows
+// in their original order. items is left as it is.
+//
+// Rank is a function rather than a method because methods can't have type
+// parameters.
+func Rank[T any](wf *Workflow, items []T, query string, match func(T) Match) []T {
+	matches := make([]Match, len(items))
+	for i, it := range items {
+		matches[i] = match(it)
+	}
+	order := wf.filter.rank(matches, query)
+	out := make([]T, len(order))
+	for i, j := range order {
+		out[i] = items[j]
+	}
+	return out
+}
+
+// rank returns the indexes of the matches for query, best first. An empty
+// query keeps them all, ordered by usage when there is any.
+func (c filterConfig) rank(matches []Match, query string) []int {
 	query = strings.ToLower(strings.TrimSpace(query))
 	var scores map[string]float64
-	if r.filter.usage != nil {
-		scores = r.filter.usage.Scores()
+	if c.usage != nil {
+		scores = c.usage.Scores()
 	}
-	boost := func(it *Item) float64 {
-		if it.uid == "" {
+	boost := func(m Match) float64 {
+		if m.ID == "" {
 			return 0
 		}
-		return usageWeight * math.Log2(1+scores[it.uid])
-	}
-
-	pinned, rest := partitionPinned(r.items)
-	if query == "" {
-		if len(scores) > 0 {
-			slices.SortStableFunc(rest, func(a, b *Item) int { return cmp.Compare(boost(b), boost(a)) })
-		}
-		r.items = append(pinned, rest...)
-		return
+		return usageWeight * math.Log2(1+scores[m.ID])
 	}
 
 	type scored struct {
-		item  *Item
+		index int
 		score float64
 	}
-	words := strings.Fields(query)
-	var matches []scored
-	for _, it := range rest {
-		if s, ok := r.scoreItem(it, query, words); ok {
-			matches = append(matches, scored{it, s + boost(it)})
+	var ranked []scored
+	if query == "" {
+		for i, m := range matches {
+			ranked = append(ranked, scored{i, boost(m)})
+		}
+	} else {
+		words := strings.Fields(query)
+		for i, m := range matches {
+			if s, ok := c.score(m, query, words); ok {
+				ranked = append(ranked, scored{i, s + boost(m)})
+			}
 		}
 	}
-	slices.SortStableFunc(matches, func(a, b scored) int { return cmp.Compare(b.score, a.score) })
+	slices.SortStableFunc(ranked, func(a, b scored) int { return cmp.Compare(b.score, a.score) })
 
-	items := pinned
-	for _, m := range matches {
-		items = append(items, m.item)
+	order := make([]int, len(ranked))
+	for i, s := range ranked {
+		order[i] = s.index
 	}
-	r.items = items
+	return order
 }
 
 // partitionPinned splits items into pinned and the rest, keeping their order.
@@ -130,33 +179,32 @@ func partitionPinned(items []*Item) (pinned, rest []*Item) {
 
 // fields returns what Filter matches an item on. Without an explicit primary
 // field, the Match text or title is the primary one.
-func (it *Item) fields() []matchField {
-	if slices.ContainsFunc(it.matchFields, func(f matchField) bool { return f.weight == MatchPrimary }) {
+func (it *Item) fields() []MatchField {
+	if slices.ContainsFunc(it.matchFields, func(f MatchField) bool { return f.Weight == MatchPrimary }) {
 		return it.matchFields
 	}
 	primary := it.title
 	if it.match != nil {
 		primary = *it.match
 	}
-	return append([]matchField{{primary, MatchPrimary}}, it.matchFields...)
+	return append([]MatchField{{primary, MatchPrimary}}, it.matchFields...)
 }
 
-// scoreItem scores an item against a lower-case query split into words.
-func (r *Response) scoreItem(it *Item, query string, words []string) (float64, bool) {
-	fields := it.fields()
+// score scores m against a lower-case query split into words.
+func (c filterConfig) score(m Match, query string, words []string) (float64, bool) {
 	var total float64
 	// A multi-word query also earns a bonus when the whole phrase matches a primary field.
 	if len(words) > 1 {
-		for _, f := range fields {
-			if f.weight == MatchPrimary {
-				if s, ok := r.scoreField(f.text, query, phraseWeights); ok {
+		for _, f := range m.Fields {
+			if f.Weight == MatchPrimary {
+				if s, ok := c.scoreField(f.Text, query, phraseWeights); ok {
 					total += s
 				}
 			}
 		}
 	}
 	for _, w := range words {
-		s, ok := r.scoreWord(it, fields, w)
+		s, ok := c.scoreWord(m, w)
 		if !ok {
 			return 0, false
 		}
@@ -165,17 +213,17 @@ func (r *Response) scoreItem(it *Item, query string, words []string) (float64, b
 	return total, true
 }
 
-// scoreWord scores one lower-case query word against all of an item's fields.
-func (r *Response) scoreWord(it *Item, fields []matchField, word string) (float64, bool) {
+// scoreWord scores one lower-case query word against all of m's fields.
+func (c filterConfig) scoreWord(m Match, word string) (float64, bool) {
 	var total float64
 	var matched bool
-	for _, f := range fields {
-		if s, ok := r.scoreField(f.text, word, fieldWeights[f.weight]); ok {
+	for _, f := range m.Fields {
+		if s, ok := c.scoreField(f.Text, word, fieldWeights[f.Weight]); ok {
 			total += s
 			matched = true
 		}
 	}
-	for _, e := range it.exact {
+	for _, e := range m.Exact {
 		if strings.EqualFold(e, word) {
 			total += exactBonus
 			matched = true
@@ -185,7 +233,7 @@ func (r *Response) scoreWord(it *Item, fields []matchField, word string) (float6
 }
 
 // scoreField scores val against term, which must already be lower case.
-func (r *Response) scoreField(val, term string, w weights) (float64, bool) {
+func (c filterConfig) scoreField(val, term string, w weights) (float64, bool) {
 	if val == "" {
 		return 0, false
 	}
@@ -201,8 +249,8 @@ func (r *Response) scoreField(val, term string, w weights) (float64, bool) {
 	} else if strings.Contains(lower, term) {
 		score, matched = w.contains, true
 	}
-	if !r.filter.noFuzzy {
-		if res := fuzzy.Match(val, term, r.filter.fuzzyOpts...); res.Match {
+	if !c.noFuzzy {
+		if res := fuzzy.Match(val, term, c.fuzzyOpts...); res.Match {
 			score += w.fuzzy + res.Score
 			matched = true
 		}
