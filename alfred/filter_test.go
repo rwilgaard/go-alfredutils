@@ -132,6 +132,69 @@ func TestFilterUsage(t *testing.T) {
 	})
 }
 
+func loginMatch(l login) alfred.Match {
+	return alfred.Match{
+		ID: l.id,
+		Fields: []alfred.MatchField{
+			{Text: l.title, Weight: alfred.MatchPrimary},
+			{Text: l.url, Weight: alfred.MatchSecondary},
+			{Text: l.vault, Weight: alfred.MatchMeta},
+		},
+		Exact: []string{l.id},
+	}
+}
+
+func titles(ls []login) []string {
+	var out []string
+	for _, l := range ls {
+		out = append(out, l.title)
+	}
+	return out
+}
+
+func TestRank(t *testing.T) {
+	t.Run("ranks like Filter", func(t *testing.T) {
+		for _, query := range []string{"", "github", "githb", "ID-SPECIAL-AWS", "special", "github work", "aws console"} {
+			for _, fuzzy := range []bool{true, false} {
+				wf, _ := alfredtest.New(t, nil, alfred.WithUsage())
+				if err := wf.Usage.Record("id-resources"); err != nil {
+					t.Fatal(err)
+				}
+				wf.FuzzyMatch(fuzzy)
+				addLogins(wf)
+				want := filtered(t, wf, query)
+				if got := titles(alfred.Rank(wf, logins, query, loginMatch)); !slices.Equal(got, want) {
+					t.Errorf("Rank(%q, fuzzy=%v) = %q, Filter gives %q", query, fuzzy, got, want)
+				}
+			}
+		}
+	})
+
+	t.Run("leaves items as they are", func(t *testing.T) {
+		wf, _ := alfredtest.New(t, nil)
+		items := slices.Clone(logins)
+		alfred.Rank(wf, items, "aws", loginMatch)
+		if !slices.Equal(items, logins) {
+			t.Errorf("items changed to %v", items)
+		}
+	})
+
+	t.Run("exact key first", func(t *testing.T) {
+		type project struct{ key, name string }
+		projects := []project{{"APPTEST", "App Test"}, {"WEBTEST", "WEB TEST"}, {"OPS", "Operations"}, {"TEST", "Test"}}
+		wf, _ := alfredtest.New(t, nil)
+		got := alfred.Rank(wf, projects, "test", func(p project) alfred.Match {
+			return alfred.Match{ID: p.key, Fields: []alfred.MatchField{
+				{Text: p.key, Weight: alfred.MatchPrimary},
+				{Text: p.name, Weight: alfred.MatchPrimary},
+			}}
+		})
+		if len(got) != 3 || got[0].key != "TEST" {
+			t.Errorf("got %v, want TEST first and OPS left out", got)
+		}
+	})
+}
+
 func TestPin(t *testing.T) {
 	t.Run("survives filtering and stays first", func(t *testing.T) {
 		wf, _ := alfredtest.New(t, nil, alfred.WithUsage())
